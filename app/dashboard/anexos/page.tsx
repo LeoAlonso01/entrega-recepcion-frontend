@@ -169,8 +169,24 @@ export interface Anexo {
   fojas_reporte?: number | null
   reporte_vigente?: boolean
   reporte_generado_en?: string | null
+  creador_nombre?: string | null
   creador?: { id: number; username: string; email: string; role: string } | null
 }
+
+const obtenerNombreCreador = (anexo: Anexo): string =>
+  anexo.creador_nombre?.trim() || anexo.creador?.username?.trim() || "No disponible";
+
+const ordenarAnexosPorFecha = (lista: Anexo[]): Anexo[] =>
+  [...lista].sort((a, b) => {
+    const fechaA = Date.parse(a.fecha_creacion);
+    const fechaB = Date.parse(b.fecha_creacion);
+    const fechaAValida = Number.isFinite(fechaA);
+    const fechaBValida = Number.isFinite(fechaB);
+
+    if (fechaAValida && fechaBValida && fechaA !== fechaB) return fechaB - fechaA;
+    if (fechaAValida !== fechaBValida) return fechaAValida ? -1 : 1;
+    return Number(b.id) - Number(a.id);
+  });
 
 type CargoAsignacionUsuario = {
   unidad_responsable_id: number;
@@ -1420,7 +1436,7 @@ export default function AnexosPage() {
   const [userrole, setUserrole] = useState<string>("USER"); // valor por defecto
   const [unidadResponsable, setUnidadResponsable] = useState<number>()
   const [unidadesHistorialIds, setUnidadesHistorialIds] = useState<number[]>([])
-  const [verHistorialUnidad, setVerHistorialUnidad] = useState(false)
+  const [vistaAnexos, setVistaAnexos] = useState<"unidad" | "propios" | "otros" | "historial">("unidad");
   const { register, handleSubmit, setValue, watch, reset, formState: { errors } } = useForm<IFormInput>({
     defaultValues: {
       creador_id: userid,
@@ -1453,6 +1469,7 @@ export default function AnexosPage() {
   const [creatorToShow, setCreatorToShow] = useState<string>("");
   const [dialogOpen, setDialogOpen] = useState<boolean>(false);
   const [anexoParaActualizar, setAnexoParaActualizar] = useState<Anexo | null>(null);
+  const [accionCambioEstado, setAccionCambioEstado] = useState<"avanzar" | "regresar_borrador">("avanzar");
   const [anexoParaEliminar, setAnexoParaEliminar] = useState<Anexo | null>(null);
   const [eliminandoAnexo, setEliminandoAnexo] = useState(false);
   const [todosLosAnexos, setTodosLosAnexos] = useState<Anexo[]>([]); // Estado para todos los anexos
@@ -1473,13 +1490,12 @@ export default function AnexosPage() {
     unidadSeleccionada !== "__all__" || estadoSeleccionado !== "__all__" || !!busquedaClave.trim();
   const anexosFiltrados = useMemo(() => {
     const clave = normalizarDatos(busquedaClave);
-    return todosLosAnexos.filter((anexo) => {
-      const username = anexo.creador?.username ?? "";
-      const coincideUsuario = usuarioSeleccionado === "__all__" || username === usuarioSeleccionado;
+    return ordenarAnexosPorFecha(todosLosAnexos.filter((anexo) => {
+      const coincideUsuario = usuarioSeleccionado === "__all__" || String(anexo.creador_id) === usuarioSeleccionado;
       const coincideUnidad = unidadSeleccionada === "__all__" || String(anexo.unidad_responsable_id) === unidadSeleccionada;
       const coincideEstado = estadoSeleccionado === "__all__" || anexo.estado === estadoSeleccionado;
       return coincideUsuario && coincideUnidad && coincideEstado && normalizarDatos(anexo.clave).includes(clave);
-    });
+    }));
   }, [busquedaClave, usuarioSeleccionado, unidadSeleccionada, estadoSeleccionado, todosLosAnexos]);
 
   // Función para filtrar anexos por categoría
@@ -1623,20 +1639,34 @@ export default function AnexosPage() {
   };
 
   const visibleAnexos = useMemo(() => {
-    const filtrados = filtrarAnexosPorContexto(
-      filtrarAnexosAsignados(todosLosAnexos, permisosCaptura.permisos),
-      userid,
-      unidadResponsable,
-      unidadesHistorialIds,
-      verHistorialUnidad
-    );
+    const anexosPermitidos = filtrarAnexosAsignados(todosLosAnexos, permisosCaptura.permisos);
+    let filtrados: Anexo[];
 
-    if (selectedCategory && selectedCategory !== "__all__") {
-      return filtrados.filter((anexo) => obtenerCategoriaPorClave(anexo.clave) === selectedCategory);
+    if (vistaAnexos === "propios") {
+      filtrados = anexosPermitidos.filter((anexo) => Number(anexo.creador_id) === Number(userid));
+    } else if (vistaAnexos === "otros") {
+      filtrados = unidadResponsable
+        ? anexosPermitidos.filter((anexo) =>
+            Number(anexo.unidad_responsable_id) === Number(unidadResponsable) &&
+            Number(anexo.creador_id) !== Number(userid)
+          )
+        : [];
+    } else {
+      filtrados = filtrarAnexosPorContexto(
+        anexosPermitidos,
+        userid,
+        unidadResponsable,
+        unidadesHistorialIds,
+        vistaAnexos === "historial"
+      );
     }
 
-    return filtrados;
-  }, [todosLosAnexos, userid, unidadResponsable, unidadesHistorialIds, verHistorialUnidad, selectedCategory, permisosCaptura.permisos]);
+    if (selectedCategory && selectedCategory !== "__all__") {
+      return ordenarAnexosPorFecha(filtrados.filter((anexo) => obtenerCategoriaPorClave(anexo.clave) === selectedCategory));
+    }
+
+    return ordenarAnexosPorFecha(filtrados);
+  }, [todosLosAnexos, userid, unidadResponsable, unidadesHistorialIds, vistaAnexos, selectedCategory, permisosCaptura.permisos]);
 
   useEffect(() => {
     if (activeTab === "anexos" && userid > 0 && !cargaInicialPendiente) {
@@ -1758,7 +1788,7 @@ export default function AnexosPage() {
             currentUserId,
             contextoUnidades.unidadActivaId,
             contextoUnidades.historialIds,
-            verHistorialUnidad
+            false
           );
           setAnexos(filtrados);
         } catch (error) {
@@ -2058,6 +2088,17 @@ export default function AnexosPage() {
       });
       return;
     }
+    setAccionCambioEstado("avanzar");
+    setAnexoParaActualizar(anexo);
+    setDialogOpen(true);
+  };
+
+  const puedeRegresarABorrador = (anexo: Anexo) =>
+    userrole === "ADMIN" && anexo.estado === "Revisión" && anexo.is_deleted !== true;
+
+  const handleAbrirDialogoRegresarABorrador = (anexo: Anexo) => {
+    if (!puedeRegresarABorrador(anexo)) return;
+    setAccionCambioEstado("regresar_borrador");
     setAnexoParaActualizar(anexo);
     setDialogOpen(true);
   };
@@ -2065,8 +2106,16 @@ export default function AnexosPage() {
   const handleConfirmCambioEstado = async () => {
     if (!anexoParaActualizar) return;
 
+    if (accionCambioEstado === "regresar_borrador" && !puedeRegresarABorrador(anexoParaActualizar)) {
+      setDialogOpen(false);
+      setAnexoParaActualizar(null);
+      return;
+    }
+
     let nuevoEstado: string;
-    if (anexoParaActualizar.estado === "Borrador") {
+    if (accionCambioEstado === "regresar_borrador") {
+      nuevoEstado = "Borrador";
+    } else if (anexoParaActualizar.estado === "Borrador") {
       nuevoEstado = "Revisión";
     }
     else if (anexoParaActualizar.estado === "Revisión") {
@@ -2241,7 +2290,7 @@ export default function AnexosPage() {
                     {/* Botón Exportar PDF */}
                     <Button
                       variant="outline"
-                      onClick={() => exportAnexosToPDF(anexos)}
+                      onClick={() => exportAnexosToPDF(visibleAnexos)}
                       className="min-w-[48px] flex items-center justify-center text-xs sm:text-sm border-[#751518] text-[#751518] hover:bg-[#751518] hover:text-white"
                     >
                       <FileText className="h-4 w-4" />
@@ -2251,26 +2300,38 @@ export default function AnexosPage() {
                     {/* Botón Exportar Excel */}
                     <Button
                       variant="outline"
-                      onClick={() => exportAnexosToExcel(anexos)}
+                      onClick={() => exportAnexosToExcel(visibleAnexos)}
                       className="min-w-[48px] flex items-center justify-center text-xs sm:text-sm border-[#B59E60] text-[#B59E60] hover:bg-[#B59E60] hover:text-white"
                     >
                       <FileSpreadsheet className="h-4 w-4" />
                       <span className="hidden sm:inline ml-2">Exportar Excel</span>
                     </Button>
 
-                    <Button
-                      variant={verHistorialUnidad ? "default" : "outline"}
-                      onClick={() => {
-                        if (!verHistorialUnidad && unidadesHistorialIds.length === 0) {
-                          toast.info("No hay unidades anteriores en historial para mostrar anexos");
-                          return;
-                        }
-                        setVerHistorialUnidad((prev) => !prev);
-                      }}
-                      className="min-w-[48px] flex items-center justify-center text-xs sm:text-sm"
-                    >
-                      {verHistorialUnidad ? "Ver Unidad Actual" : "Ver Historial de Unidad"}
-                    </Button>
+                    <div className="flex flex-wrap gap-2" role="group" aria-label="Filtrar anexos por creador y unidad">
+                      {([
+                        ["unidad", "Unidad actual"],
+                        ["propios", "Mis anexos"],
+                        ["otros", "Otros creadores"],
+                        ["historial", "Historial de unidad"],
+                      ] as const).map(([vista, etiqueta]) => (
+                        <Button
+                          key={vista}
+                          type="button"
+                          size="sm"
+                          variant={vistaAnexos === vista ? "default" : "outline"}
+                          aria-pressed={vistaAnexos === vista}
+                          onClick={() => {
+                            if (vista === "historial" && unidadesHistorialIds.length === 0) {
+                              toast.info("No hay unidades anteriores en historial para mostrar anexos");
+                              return;
+                            }
+                            setVistaAnexos(vista);
+                          }}
+                        >
+                          {etiqueta}
+                        </Button>
+                      ))}
+                    </div>
                   </div>
 
                   {/* Selector de Categoría colocado junto a botones de export */}
@@ -2302,7 +2363,13 @@ export default function AnexosPage() {
                   <CardHeader className="p-3 sm:p-6 flex justify-between items-center">
                     <div>
                       <CardTitle>
-                        {verHistorialUnidad ? "Historial de Anexos de Unidades Previas (Solo Lectura)" : "Lista de Anexos de la Unidad Actual"}
+                        {vistaAnexos === "historial"
+                          ? "Historial de Anexos de Unidades Previas (Solo Lectura)"
+                          : vistaAnexos === "propios"
+                            ? "Mis Anexos"
+                            : vistaAnexos === "otros"
+                              ? "Anexos de Otros Creadores en mi Unidad"
+                              : "Lista de Anexos de la Unidad Actual"}
                       </CardTitle>
                     </div>
                   </CardHeader>
@@ -2371,7 +2438,7 @@ export default function AnexosPage() {
                               {/* Creador */}
                               <TableCell className="px-4 py-4 md:table-cell">
                                 <div className="md:hidden font-semibold text-gray-500">Creador</div>
-                                <div className="text-gray-800">{anexo.creador?.username || "No disponible"}</div>
+                                <div className="text-gray-800">{obtenerNombreCreador(anexo)}</div>
                               </TableCell>
 
                               {/* Acciones */}
@@ -2427,7 +2494,10 @@ export default function AnexosPage() {
                                 )}
 
                                 {canEdit(anexo) && (
-                                  <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
+                                  <Dialog
+                                    open={dialogOpen && accionCambioEstado === "avanzar" && anexoParaActualizar?.id === anexo.id}
+                                    onOpenChange={setDialogOpen}
+                                  >
                                     <DialogTrigger asChild>
                                       <Button
                                         variant="outline"
@@ -2480,6 +2550,43 @@ export default function AnexosPage() {
                                         </DialogFooter>
                                       </DialogContent>
                                     )}
+                                  </Dialog>
+                                )}
+
+                                {puedeRegresarABorrador(anexo) && (
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={() => handleAbrirDialogoRegresarABorrador(anexo)}
+                                    className="text-amber-700 hover:text-amber-900"
+                                    title="Regresar de revisión a borrador"
+                                    aria-label={`Regresar anexo ${anexo.clave} a borrador`}
+                                  >
+                                    Regresar a borrador
+                                  </Button>
+                                )}
+
+                                {accionCambioEstado === "regresar_borrador" && anexoParaActualizar?.id === anexo.id && (
+                                  <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
+                                    <DialogContent>
+                                      <DialogHeader>
+                                        <DialogTitle>¿Regresar el anexo a borrador?</DialogTitle>
+                                        <DialogDescription>
+                                          El anexo {anexoParaActualizar.clave} cambiará de Revisión a Borrador.
+                                        </DialogDescription>
+                                      </DialogHeader>
+                                      <DialogFooter>
+                                        <Button variant="outline" onClick={() => setDialogOpen(false)}>
+                                          Cancelar
+                                        </Button>
+                                        <Button
+                                          style={{ backgroundColor: "#24356B", color: "white" }}
+                                          onClick={handleConfirmCambioEstado}
+                                        >
+                                          Confirmar
+                                        </Button>
+                                      </DialogFooter>
+                                    </DialogContent>
                                   </Dialog>
                                 )}
 
@@ -3072,7 +3179,7 @@ export default function AnexosPage() {
                       onClick={() => {
                         // Exportar a Excel la tabla filtrada
                         const dataExport = anexosFiltrados.map(anexo => ({
-                          Creador: anexo.creador?.username,
+                          Creador: obtenerNombreCreador(anexo),
                           Clave: anexo.clave,
                           Estado: anexo.estado,
                           "Fecha de Creación": anexo.fecha_creacion,
@@ -3096,9 +3203,11 @@ export default function AnexosPage() {
                     <div className="mb-4 grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
                       <FiltroConBusqueda label="Usuario" value={usuarioSeleccionado} onChange={setUsuarioSeleccionado}
                         allLabel="Todos los usuarios"
-                        options={Array.from(new Set(todosLosAnexos.map(anexo => anexo.creador?.username)
-                          .filter((nombre): nombre is string => typeof nombre === "string" && !!nombre.trim())))
-                          .sort((a, b) => a.localeCompare(b, "es")).map(nombre => ({ value: nombre, label: nombre }))} />
+                        options={Array.from(new Map(todosLosAnexos.map((anexo) => [
+                          String(anexo.creador_id),
+                          { value: String(anexo.creador_id), label: obtenerNombreCreador(anexo) },
+                        ])).values())
+                          .sort((a, b) => a.label.localeCompare(b.label, "es"))} />
                       <FiltroConBusqueda label="Unidad responsable" value={unidadSeleccionada} onChange={setUnidadSeleccionada}
                         allLabel="Todas las unidades"
                         options={Array.from(new Set(todosLosAnexos.map(anexo => anexo.unidad_responsable_id)))
@@ -3164,7 +3273,7 @@ export default function AnexosPage() {
                                 {/* Creador */}
                                 <TableCell className="px-4 py-4 md:table-cell">
                                   <div className="md:hidden font-semibold text-gray-500">Creador</div>
-                                  <div className="font-medium text-gray-900">{anexo.creador?.username}</div>
+                                  <div className="font-medium text-gray-900">{obtenerNombreCreador(anexo)}</div>
                                 </TableCell>
                                 {/* Clave */}
                                 <TableCell className="px-4 py-4 md:table-cell">
